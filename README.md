@@ -21,6 +21,8 @@ lives in one bar icon, in the same style as Omarchy's built-in widgets
 - 📁 Pick the destination folder from a native folder picker, or save
   straight to a network share (`smb://server/share/folder`).
 - 🎚️ Choose the output audio format (mp3, flac, opus, m4a, wav, ogg).
+- 🔑 Log in to a network share from the widget when it is not connected;
+  downloads that failed because of it continue by themselves afterwards.
 - ✅ Per-download status (queued / downloading / done / failed) with the
   last line the download tool reported, and a cancel/remove button per row.
 
@@ -34,6 +36,7 @@ lives in one bar icon, in the same style as Omarchy's built-in widgets
   Keep yt-dlp up to date: YouTube changes often, and an old version is the
   usual reason a YouTube download fails.
 - `ffmpeg` (spotDL and yt-dlp use it to encode audio; Omarchy ships it by default).
+- `python-gobject` and `gvfs-smb` for network shares.
 - `zenity` (native folder picker for the settings panel).
 
 Install the dependencies manually if you don't use the in-widget installer:
@@ -71,7 +74,7 @@ omarchy plugin enable io.github.mdkneet.spotify-downloader
 1. Click the music-note icon in the bar.
 2. Paste a Spotify or YouTube link (or a search query spotDL understands)
    and press Enter or click "Downloaden".
-3. Repeat: every link you add joins the queue and starts as soon as a
+3. Repeat (or paste several links at once): every link you add joins the queue and starts as soon as a
    download slot is free.
 4. Click the gear icon for settings: download folder (with a native
    "Bladeren…" folder picker), max simultaneous downloads, audio format,
@@ -101,8 +104,29 @@ never writes to the `/run/user/$UID/gvfs/...` path itself: when
 `gvfsd-fuse` is not running that path is ordinary tmpfs, so writes appear
 to succeed but only land in RAM and never reach the server.
 
-The share must be reachable without a password prompt: open it once in
-your file manager and let it remember the password.
+Songs that are already on the share are skipped before they are downloaded,
+so queueing a playlist again only fetches what is new.
+
+### Logging in
+
+Opening the widget checks the share and connects it with the saved password.
+If that is not possible the widget shows a login form (user name, password,
+"Wachtwoord onthouden"), or tells you that the server cannot be reached. Use
+`DOMAIN\user` for a domain account. To switch accounts, open the settings and
+click "Ander account…".
+
+The password is passed to gvfs over stdin and, if you let it be remembered,
+stored in your keyring. It never ends up in `shell.json` or in the process
+list; only the user name is saved as a setting. A refused login is not
+retried, because many NAS systems block an address after a few attempts.
+
+## Speed
+
+`spotdl-run.py` starts spotDL with a small cache in
+`~/.cache/spotify-downloader/`. Without it spotDL downloads all of Spotify's
+web player scripts again for every job, which takes many seconds. The cache
+refreshes itself when Spotify ships a new player and after a week. Part of the
+remaining time is a wait that YouTube imposes and yt-dlp respects.
 
 ## Updating / removing
 
@@ -117,7 +141,7 @@ The widget is a single `bar-widget` plugin (`BarWidget.qml`). Up to
 `maxConcurrent` worker "lanes" each own one `download-job.sh` process (which
 runs `spotdl download` or `yt-dlp` and, for SMB targets, copies the result to the share); the
 queue hands the next waiting link to the first free lane. Settings
-(download folder, concurrency, audio format, YouTube mode) are declared in `manifest.json`
+(download folder, concurrency, audio format, quality, YouTube mode) are declared in `manifest.json`
 via the standard Omarchy plugin settings schema, so they also show up in
 Omarchy's own widget-settings UI, and are additionally editable from the
 widget's own settings panel.

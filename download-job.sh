@@ -2,9 +2,13 @@
 # Runs one download for the widget: spotdl for Spotify links and search
 # queries, yt-dlp for YouTube links.
 #
-# Usage: download-job.sh <destination> <url> <format> [<source>]
+# Usage: download-job.sh <destination> <url> <format> [<source>] [<bitrate>]
 #
-# <source> is spotify (default), youtube-audio or youtube-video.
+# <source> is spotify (default), youtube-audio or youtube-video. <bitrate>
+# (such as 192k) only applies to spotify; without it spotdl's own config counts.
+#
+# Exit code 77 means the share needs a login and 69 that the server cannot be
+# reached; the widget offers to log in or reconnect and then retries the job.
 #
 # <destination> is either a local directory or an smb:// URI. SMB targets are
 # never written through the gvfs FUSE path (/run/user/$UID/gvfs/...): when
@@ -22,6 +26,8 @@ dest=$1
 url=$2
 format=$3
 source=${4:-spotify}
+bitrate=${5:-}
+here=$(dirname -- "$(realpath -- "$0")")
 template='{artists} - {title}.{output-ext}'
 
 attempts=${SPOTDL_JOB_ATTEMPTS:-4}
@@ -39,23 +45,52 @@ run() {
   return "$code"
 }
 
+partial=
 stop_child() {
   if [ "$child" -gt 0 ]; then
     kill -TERM -- "-$child" 2>/dev/null
     wait "$child" 2>/dev/null
   fi
+  [ -n "$partial" ] && timeout 5 gio remove -f "$partial" 2>/dev/null
   exit 143
 }
 trap stop_child TERM INT HUP
 
+# spotdl exits 0 even when songs failed, so they are counted from the error
+# file: one header line, then one line per song.
 download_spotify() {
-  run spotdl download "$url" \
+  local -a tool=(spotdl) args=()
+  local python errors status count
+  # spotdl-run.py needs the interpreter spotdl was installed with, which is in
+  # the shebang of its launcher. Anything unexpected there: plain spotdl.
+  python=$(head -c 512 "$(command -v spotdl)" 2>/dev/null | tr -d '\0' | sed -nE '1s/^#! *([^ ]*python[^ ]*).*/\1/p')
+  [ -x "$python" ] && tool=("$python" "$here/spotdl-run.py")
+
+  case $format in
+    flac | wav) ;;
+    *) [ -n "$bitrate" ] && args+=(--bitrate "$bitrate") ;;
+  esac
+
+  errors=$(mktemp) || return 1
+  run "${tool[@]}" download "$url" \
     --format "$format" \
     --output "$template" \
     --overwrite skip \
     --max-retries 3 \
-    --simple-tui
+    --save-errors "$errors" \
+    --simple-tui "${args[@]}"
+  status=$?
+  count=$(grep -c 'open\.spotify\.com' "$errors")
+  [ -s "$errors" ] && [ "$count" -eq 0 ] && count=1
+  rm -f "$errors"
+  if [ "$count" -gt 0 ]; then
+    failed_songs=$count
+    echo "$count nummer(s) niet gelukt"
+    return 1
+  fi
+  return "$status"
 }
+failed_songs=0
 
 # The Titel/Downloaden/Converteren lines are parsed by parseYoutubeLine in
 # Model.js. A " | " in a title becomes " - " because SMB shares reject "|".
@@ -112,6 +147,8 @@ retry() {
   shift
   while :; do
     "$@" && return 0
+    # Repeating a refused login gets this address blocked on many NAS systems.
+    [ "$connect_state" = auth ] && return 1
     [ "$try" -ge "$attempts" ] && return 1
     echo "$label mislukt, nieuwe poging $((try + 1))/$attempts over ${pause}s"
     sleep "$pause"
@@ -122,6 +159,7 @@ retry() {
 }
 
 reconnect() { :; }
+connect_state=
 
 make_stage() {
   local cache=${XDG_CACHE_HOME:-$HOME/.cache}/spotify-downloader
@@ -134,7 +172,7 @@ make_stage() {
 # yt-dlp leaves part files, thumbnails and separate streams behind after a
 # failed or cancelled run, and ffmpeg writes straight to the final name; only
 # finished output may leave the staging directory.
-stage_filter=(-type f ! -name '.*' ! -name '*.part' ! -name '*.ytdl' ! -name '*.temp.*' ! -name '*.f[0-9]*.*')
+stage_filter=(-type f -size +0c ! -name '.*' ! -name '*.part' ! -name '*.ytdl' ! -name '*.temp.*' ! -name '*.f[0-9]*.*')
 [ -n "$keep_ext" ] && stage_filter+=(-name "*.$keep_ext")
 
 case $dest in
@@ -165,58 +203,29 @@ case $dest in
 esac
 
 dest=${dest%/}
-# smb://[user@]host/share and the folder path below it.
+# smb://[user@]host[:port]/share and the folder path below it.
 share=$(printf '%s' "$dest" | sed -E 's#^(smb://[^/]+/[^/]+).*#\1#')
 sub=${dest#"$share"}
-host=$(printf '%s' "$share" | sed -E 's#^smb://([^@/]*@)?([^/:]+).*#\2#')
-sharename=${share##*/}
 
-# gio treats smb://host/share and smb://user@host/share as different
-# locations, so a share the file manager mounted as desire@... reads as "not
-# mounted" when asked for without the user. Reuse whatever mount already
-# exists for this host and share, whichever user it was made with.
-mounted_share() {
-  gio mount -l 2>/dev/null \
-    | sed -nE 's#^Mount\([0-9]+\): .* -> (smb://([^@/]*@)?([^/]+)/([^/]+))/?$#\1 \3 \4#p' \
-    | while read -r uri h s; do
-        if [ "${h,,}" = "${host,,}" ] && [ "${s,,}" = "${sharename,,}" ]; then
-          echo "$uri"
-          break
-        fi
-      done
-}
-
-server_reachable() {
-  timeout 3 bash -c "exec 3<>/dev/tcp/$host/445" 2>/dev/null
-}
-
+# smb-share.py reuses an existing mount or mounts with the saved password, and
+# reports under which uri (with or without a user) the share is mounted.
 connect() {
-  local found
-  if ! server_reachable; then
-    echo "NAS $host niet bereikbaar"
+  local uri message
+  IFS=$'\t' read -r connect_state uri message < <(/usr/bin/python3 "$here/smb-share.py" connect "$share")
+  if [ "$connect_state" != connected ]; then
+    echo "${message:-Kan $share niet koppelen}"
     return 1
   fi
-  found=$(mounted_share)
-  if [ -n "$found" ]; then
-    share=$found
-  else
-    echo "Share koppelen: $share"
-    if ! gio mount "$share" </dev/null >/dev/null 2>&1; then
-      # The password is usually saved in the keyring under the login name.
-      case $share in
-        smb://*@*) return 1 ;;
-      esac
-      local withuser="smb://$USER@${share#smb://}"
-      gio mount "$withuser" </dev/null >/dev/null 2>&1 || return 1
-      share=$withuser
-    fi
-  fi
-  dest=$share$sub
-  gio info "$dest" >/dev/null 2>&1 || gio mkdir -p "$dest" 2>/dev/null
+  dest=$uri$sub
+  gio info "$dest" >/dev/null 2>&1 || gio mkdir -p "$dest" 2>/dev/null || gio info "$dest" >/dev/null 2>&1
 }
 
-if ! retry "Verbinden met NAS" connect; then
-  echo "Kan $share niet koppelen (open de share eens in je bestandsbeheerder en bewaar het wachtwoord)"
+if ! retry "Verbinden met server" connect; then
+  case $connect_state in
+    auth) exit 77 ;;
+    unreachable) exit 69 ;;
+  esac
+  echo "Kan map op server niet openen: $dest"
   exit 1
 fi
 
@@ -224,6 +233,19 @@ fi
 reconnect() { connect >/dev/null 2>&1; }
 
 make_stage
+
+# Empty stand-ins for what is on the share already, so spotdl skips those songs
+# instead of downloading them again. stage_filter ignores empty files.
+known=0
+if [ -z "$keep_ext" ]; then
+  while IFS= read -r name; do
+    case $name in
+      */* | .*) continue ;;
+      *."$format") : >"$name" && known=$((known + 1)) ;;
+    esac
+  done < <(gio list "$dest" 2>/dev/null)
+fi
+
 download
 status=$?
 
@@ -232,7 +254,18 @@ copied=0
 skipped=0
 failed=0
 
-copy_file() { gio copy -- "$1" "$dest/" 2>/dev/null; }
+# Copies under a temporary name first: a copy cut off halfway would otherwise
+# count as "already on the share" from then on.
+copy_file() {
+  partial=$dest/.spotdl-$$.part
+  if run gio copy "$1" "$partial" 2>/dev/null && gio rename "$partial" "${1##*/}" >/dev/null 2>&1; then
+    partial=
+    return 0
+  fi
+  gio remove -f "$partial" 2>/dev/null
+  partial=
+  return 1
+}
 
 while IFS= read -r -d '' file; do
   name=${file##*/}
@@ -254,10 +287,19 @@ if [ "$failed" -gt 0 ]; then
   exit 1
 fi
 
+if [ "$failed_songs" -gt 0 ]; then
+  echo "$copied opgeslagen op server, $failed_songs nummer(s) niet gelukt"
+  exit 1
+fi
+
 if [ "$copied" -eq 0 ] && [ "$skipped" -eq 0 ]; then
+  if [ "$status" -eq 0 ] && [ "$known" -gt 0 ]; then
+    echo "Opgeslagen op server: alles stond er al"
+    exit 0
+  fi
   echo "Geen bestanden gedownload"
   exit 1
 fi
 
-echo "Opgeslagen op server: $copied nieuw, $skipped al aanwezig"
+echo "Opgeslagen op server: $copied nieuw"
 exit "$status"

@@ -26,8 +26,26 @@ BarWidget {
   }
   readonly property string audioFormat: root.setting("audioFormat", "mp3")
   readonly property string youtubeMode: root.setting("youtubeMode", "audio")
+  readonly property string serverScript: String(Qt.resolvedUrl("smb-share.py")).replace(/^file:\/\//, "")
   readonly property string jobScript: String(Qt.resolvedUrl("download-job.sh")).replace(/^file:\/\//, "")
 
+  readonly property string bitrate: root.setting("bitrate", "192k")
+
+  // Server (SMB) destination. "" for a local folder, otherwise "checking",
+  // "connected", "auth" (login needed), "unreachable" or "error".
+  readonly property string smbUser: root.setting("smbUser", "")
+  readonly property string serverUri: Model.withUser(Model.smbUri(resolvedDir), smbUser)
+  readonly property var serverInfo: Model.smbParts(serverUri)
+  property string serverState: ""
+  property string serverMessage: ""
+  property string serverAccount: ""
+  property bool loginOpen: false
+  property bool rememberPassword: true
+  readonly property bool loginVisible: serverUri !== "" && (loginOpen || serverState === "auth")
+  readonly property bool serverProblem: serverUri !== ""
+    && (serverState === "auth" || serverState === "unreachable" || serverState === "error")
+
+  readonly property var bitrateOptions: ["128k", "192k", "256k", "320k"]
   readonly property var concurrencyOptions: ["1", "2", "3", "4", "5", "6"]
   readonly property var formatOptions: ["mp3", "flac", "opus", "m4a", "wav", "ogg"]
   readonly property var youtubeModeOptions: ["audio", "video"]
@@ -56,6 +74,71 @@ BarWidget {
   readonly property bool opened: popupOpen
   function open() { popupOpen = true }
   function close() { popupOpen = false }
+
+  // Only looks at the server when the popup is opened or the destination
+  // changes, so an idle widget runs nothing.
+  onPopupOpenChanged: {
+    if (popupOpen) checkServer()
+    else {
+      loginOpen = false
+      passwordField.text = ""
+    }
+  }
+  onServerUriChanged: {
+    serverState = ""
+    serverMessage = ""
+    serverAccount = ""
+    if (popupOpen) checkServer()
+  }
+
+  function runServer(args, secret) {
+    if (serverProc.running) return
+    serverProc.target = root.serverUri
+    serverProc.loginUser = secret === undefined ? "" : userField.text.trim()
+    serverProc.secret = secret === undefined ? "" : secret
+    serverProc.command = ["/usr/bin/python3", root.serverScript].concat(args)
+    root.serverState = "checking"
+    root.serverMessage = ""
+    serverProc.running = true
+  }
+
+  function checkServer() {
+    if (serverUri !== "") runServer(["connect", serverUri])
+  }
+
+  function login() {
+    if (serverProc.running) return
+    if (userField.text.trim() === "" || passwordField.text === "") {
+      root.serverMessage = "Vul een gebruikersnaam en wachtwoord in"
+      return
+    }
+    root.loginOpen = true
+    var args = ["login", serverUri, userField.text.trim()]
+    if (root.rememberPassword) args.push("--remember")
+    runServer(args, passwordField.text)
+    passwordField.text = ""
+  }
+
+  function finishServer(line) {
+    var result = Model.parseServerLine(line)
+    var user = serverProc.loginUser
+    root.serverState = result.state
+    root.serverMessage = result.message
+    if (result.state !== "connected") {
+      if (root.loginVisible) Qt.callLater(function() { passwordField.forceActiveFocus() })
+      return
+    }
+    root.loginOpen = false
+    root.serverAccount = Model.smbParts(result.uri).user
+    if (user !== "" && user !== root.smbUser) root.saveSetting("smbUser", user)
+    root.retryServerJobs()
+  }
+
+  // Jobs that failed only because of the server continue once it is back.
+  function retryServerJobs() {
+    var ids = root.jobs.filter(function(j) { return j.status === "error" && j.serverFailure }).map(function(j) { return j.id })
+    for (var i = 0; i < ids.length; i++) root.retryJob(ids[i])
+  }
 
   function checkSpotdl() {
     spotdlChecked = false
@@ -107,8 +190,11 @@ BarWidget {
   }
 
   function addUrl(rawUrl) {
-    var url = String(rawUrl || "").trim()
-    if (url === "") return
+    var links = Model.splitLinks(rawUrl)
+    for (var i = 0; i < links.length; i++) root.addJob(links[i])
+  }
+
+  function addJob(url) {
     var job = {
       id: root._nextId++,
       url: url,
@@ -135,12 +221,20 @@ BarWidget {
   }
 
   function retryJob(id) {
-    updateJob(id, { status: "queued", message: "In wachtrij", progress: 0 })
+    updateJob(id, { status: "queued", message: "In wachtrij", progress: 0, serverFailure: false })
     pump()
   }
 
-  function finishJob(id, success, lastLine) {
+  function finishJob(id, exitCode, lastLine) {
+    var success = exitCode === 0
+    // download-job.sh: 77 is "login needed", 69 is "server unreachable".
+    var serverFailure = exitCode === 77 || exitCode === 69
+    if (serverFailure && !serverProc.running) {
+      root.serverState = exitCode === 77 ? "auth" : "unreachable"
+      root.serverMessage = lastLine || ""
+    }
     var patch = {
+      serverFailure: serverFailure,
       status: success ? "done" : "error",
       message: success
         ? (/^Opgeslagen op server/.test(lastLine || "") ? lastLine : "Klaar")
@@ -155,6 +249,8 @@ BarWidget {
     var next = {}
     for (var k in root.settings) next[k] = root.settings[k]
     next[key] = value
+    // The account belongs to one server.
+    if (key === "downloadDir" && !Model.sameServer(root.serverUri, Model.smbUri(value))) delete next.smbUser
     if (root.bar && root.bar.shell && typeof root.bar.shell.updateEntryInline === "function")
       root.bar.shell.updateEntryInline(root.moduleName, next)
   }
@@ -166,6 +262,11 @@ BarWidget {
   function installSpotdl() {
     if (root.bar) root.bar.run("omarchy-launch-floating-terminal-with-presentation " +
       Model.shq("command -v pipx >/dev/null 2>&1 || sudo pacman -S --noconfirm python-pipx; pipx install spotdl"))
+  }
+
+  function updateTools() {
+    if (root.bar) root.bar.run("omarchy-launch-floating-terminal-with-presentation " +
+      Model.shq("pipx upgrade spotdl; pipx runpip spotdl install --upgrade yt-dlp"))
   }
 
   Component.onCompleted: checkSpotdl()
@@ -180,6 +281,25 @@ BarWidget {
     onExited: function(exitCode) {
       root.spotdlChecked = true
       root.spotdlMissing = exitCode !== 0
+    }
+  }
+
+  // The password goes over stdin, never through the argument list.
+  Process {
+    id: serverProc
+    property string target: ""
+    property string loginUser: ""
+    property string secret: ""
+    stdinEnabled: true
+    stdout: StdioCollector { id: serverStdout; waitForEnd: true }
+    onStarted: {
+      if (loginUser !== "") write(secret + "\n")
+      secret = ""
+    }
+    onExited: function(exitCode) {
+      // The destination changed meanwhile: this answer is about the old one.
+      if (target !== root.serverUri) Qt.callLater(root.checkServer)
+      else root.finishServer(serverStdout.text)
     }
   }
 
@@ -204,7 +324,7 @@ BarWidget {
         lane.youtube = Model.isYoutube(job.url)
         root.updateJob(job.id, { status: "downloading", message: "Starten…" })
         proc.lastLine = ""
-        proc.command = Model.buildCommand({ script: root.jobScript, url: job.url, dir: root.resolvedDir, format: root.audioFormat, youtubeMode: root.youtubeMode })
+        proc.command = Model.buildCommand({ script: root.jobScript, url: job.url, dir: root.serverUri || root.resolvedDir, format: root.audioFormat, bitrate: root.bitrate, youtubeMode: root.youtubeMode })
         proc.running = true
       }
 
@@ -217,7 +337,7 @@ BarWidget {
 
       function handleLine(raw) {
         var line = Model.cleanLine(raw)
-        if (line === "") return
+        if (line === "" || /^Saved errors to /.test(line)) return
         proc.lastLine = line
         var youtubeUpdate = lane.youtube ? Model.parseYoutubeLine(line) : null
         if (youtubeUpdate) {
@@ -246,7 +366,7 @@ BarWidget {
         onExited: function(exitCode) {
           var wasCancelled = lane.cancelled
           lane.cancelled = false
-          if (!wasCancelled) root.finishJob(lane.jobId, exitCode === 0, proc.lastLine)
+          if (!wasCancelled) root.finishJob(lane.jobId, exitCode, proc.lastLine)
           lane.jobId = -1
           root.pump()
         }
@@ -286,9 +406,9 @@ BarWidget {
     bar: root.bar
     owner: root
     open: root.popupOpen
-    focusTarget: urlField
+    focusTarget: root.loginVisible ? passwordField : urlField
     contentWidth: popup.fittedContentWidth(Style.space(360))
-    contentHeight: popup.fittedContentHeight(column.implicitHeight, Style.space(520))
+    contentHeight: popup.fittedContentHeight(column.implicitHeight, Style.space(640))
 
     Column {
       id: column
@@ -355,6 +475,111 @@ BarWidget {
             onClicked: root.checkSpotdl()
           }
         }
+      }
+
+      // --- Server login ------------------------------------------------------
+      Column {
+        visible: root.serverProblem || root.loginVisible
+        width: parent.width
+        spacing: Style.spacing.md
+
+        PanelSectionHeader {
+          text: root.loginVisible ? "INLOGGEN OP SERVER" : "SERVER"
+          foreground: root.bar.foreground
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          font.family: root.bar.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          wrapMode: Text.Wrap
+          width: parent.width
+          text: root.serverInfo.host + " / " + root.serverInfo.share
+          color: Qt.darker(root.bar.foreground, 1.3)
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          font.family: root.bar.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          wrapMode: Text.Wrap
+          width: parent.width
+          visible: text !== ""
+          text: root.serverState === "checking" ? "Verbinden…"
+            : root.serverState === "unreachable"
+              ? "Server is niet bereikbaar. Zit je op het juiste netwerk, of moet je VPN aan?"
+            : root.serverMessage
+          color: root.serverState === "checking" ? Qt.darker(root.bar.foreground, 1.5) : root.bar.urgent
+        }
+
+        TextField {
+          id: userField
+          visible: root.loginVisible
+          width: parent.width
+          placeholderText: "Gebruikersnaam"
+          text: root.smbUser || root.serverInfo.user || Quickshell.env("USER") || ""
+          onAccepted: passwordField.forceActiveFocus()
+          KeyNavigation.tab: passwordField
+        }
+
+        TextField {
+          id: passwordField
+          visible: root.loginVisible
+          width: parent.width
+          password: true
+          placeholderText: "Wachtwoord"
+          onAccepted: root.login()
+          KeyNavigation.backtab: userField
+        }
+
+        Toggle {
+          visible: root.loginVisible
+          width: parent.width
+          label: "Wachtwoord onthouden"
+          titleSize: Style.font.bodySmall
+          foreground: root.bar.foreground
+          checked: root.rememberPassword
+          onClicked: root.rememberPassword = !root.rememberPassword
+        }
+
+        Row {
+          spacing: Style.spacing.controlGap
+
+          Button {
+            visible: root.loginVisible
+            text: "Inloggen"
+            foreground: root.bar.foreground
+            bordered: true
+            enabled: root.serverState !== "checking"
+            onClicked: root.login()
+          }
+          Button {
+            visible: !root.loginVisible
+            text: "Opnieuw verbinden"
+            foreground: root.bar.foreground
+            bordered: true
+            onClicked: root.checkServer()
+          }
+          Button {
+            visible: !root.loginVisible
+            text: "Inloggen…"
+            foreground: root.bar.foreground
+            bordered: true
+            onClicked: root.loginOpen = true
+          }
+          Button {
+            visible: root.loginOpen
+            text: "Annuleren"
+            foreground: root.bar.foreground
+            bordered: true
+            onClicked: {
+              root.loginOpen = false
+              root.checkServer()
+            }
+          }
+        }
+
+        PanelSeparator { foreground: root.bar.foreground }
       }
 
       // --- Main view -----------------------------------------------------------
@@ -513,6 +738,8 @@ BarWidget {
             textFormat: Text.PlainText
             width: parent.width - openFolderButton.implicitWidth - Style.spacing.controlGap
             text: root.downloadingCount + " bezig · " + root.queuedCount + " in wachtrij"
+              + (root.serverState === "connected" ? " · server verbonden" : "")
+            elide: Text.ElideRight
             color: Qt.darker(root.bar.foreground, 1.4)
             font.family: root.bar.fontFamily
             font.pixelSize: Style.font.caption
@@ -576,6 +803,33 @@ BarWidget {
           }
         }
 
+        Row {
+          visible: root.serverUri !== ""
+          width: parent.width
+          spacing: Style.spacing.controlGap
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width - accountButton.implicitWidth - Style.spacing.controlGap
+            text: root.serverState === "connected"
+              ? "Server verbonden" + (root.serverAccount !== "" ? " als " + root.serverAccount : "")
+              : root.serverState === "checking" ? "Verbinden met server…" : "Server niet verbonden"
+            color: Qt.darker(root.bar.foreground, 1.3)
+            font.family: root.bar.fontFamily
+            font.pixelSize: Style.font.caption
+            elide: Text.ElideRight
+            anchors.verticalCenter: parent.verticalCenter
+          }
+
+          Button {
+            id: accountButton
+            text: root.serverState === "connected" ? "Ander account…" : "Inloggen…"
+            foreground: root.bar.foreground
+            bordered: true
+            onClicked: root.loginOpen = true
+          }
+        }
+
         Dropdown {
           width: parent.width
           label: "Max. gelijktijdige downloads"
@@ -594,6 +848,14 @@ BarWidget {
 
         Dropdown {
           width: parent.width
+          label: "Kwaliteit Spotify-downloads"
+          value: root.bitrate
+          options: root.bitrateOptions
+          onChanged: function(v) { root.saveSetting("bitrate", v) }
+        }
+
+        Dropdown {
+          width: parent.width
           label: "YouTube opslaan als"
           value: root.youtubeMode
           options: root.youtubeModeOptions
@@ -607,6 +869,12 @@ BarWidget {
             foreground: root.bar.foreground
             bordered: true
             onClicked: root.openDownloadFolder()
+          }
+          Button {
+            text: "spotDL bijwerken"
+            foreground: root.bar.foreground
+            bordered: true
+            onClicked: root.updateTools()
           }
           Button {
             text: "Terug"

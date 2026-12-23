@@ -41,6 +41,46 @@ function smbUri(path) {
   return "smb://" + (user !== "" ? user + "@" : "") + server + "/" + share + rest
 }
 
+// Splits an smb:// URI into its user, host (with port) and share.
+function smbParts(uri) {
+  var m = String(uri || "").match(/^smb:\/\/(?:([^@\/]*)@)?([^\/]+)\/([^\/]+)/i)
+  if (!m) return { user: "", host: "", share: "" }
+  function decode(text) {
+    try { return decodeURIComponent(text) } catch (e) { return text }
+  }
+  return { user: decode(m[1] || ""), host: m[2], share: decode(m[3]) }
+}
+
+// Adds the account to an smb:// URI that does not name one itself.
+function withUser(uri, user) {
+  var u = String(user || "").trim().replace("\\", ";")
+  if (uri === "" || u === "" || smbParts(uri).user !== "") return uri
+  return uri.replace(/^smb:\/\//i, "smb://" + encodeURIComponent(u).replace("%3B", ";") + "@")
+}
+
+function sameServer(a, b) {
+  var x = smbParts(a), y = smbParts(b)
+  return x.host.toLowerCase() === y.host.toLowerCase() && x.share.toLowerCase() === y.share.toLowerCase()
+}
+
+// Parses the "<state>\t<uri>\t<message>" line of smb-share.py.
+function parseServerLine(line) {
+  var parts = String(line || "").trim().split("\t")
+  if (["connected", "auth", "unreachable", "error"].indexOf(parts[0]) < 0)
+    return { state: "error", uri: "", message: "Verbinden met de server is mislukt" }
+  return { state: parts[0], uri: parts[1] || "", message: (parts[2] || "").slice(0, 200) }
+}
+
+// Several links pasted at once become separate downloads; anything else (one
+// link, a search query) stays whole.
+function splitLinks(text) {
+  var t = String(text || "").trim()
+  if (t === "") return []
+  var parts = t.split(/\s+/)
+  var allLinks = parts.every(function(p) { return /^(https?:\/\/|spotify:)/i.test(p) })
+  return allLinks ? parts : [t]
+}
+
 // True for youtube.com (www, m, music, ...), youtube-nocookie.com and youtu.be
 // links, with or without a scheme. Search queries are not links, so they keep
 // going to spotdl.
@@ -56,7 +96,7 @@ function buildCommand(opts) {
   var dest = smbUri(dir) || dir
   var url = String(opts.url || "")
   var source = isYoutube(url) ? (opts.youtubeMode === "video" ? "youtube-video" : "youtube-audio") : "spotify"
-  return ["bash", String(opts.script || ""), dest, url, String(opts.format || "mp3"), source]
+  return ["bash", String(opts.script || ""), dest, url, String(opts.format || "mp3"), source, String(opts.bitrate || "")]
 }
 
 // spotdl's own internal progress checkpoints per stage (spotdl/download/
