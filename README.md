@@ -22,7 +22,8 @@ lives in one bar icon, in the same style as Omarchy's built-in widgets
 - ⚡ Several downloads run at once (configurable, default 3).
 - 📁 Pick the destination folder from a native folder picker, or save
   straight to a network share (`smb://server/share/folder`).
-- 🎚️ Choose the output audio format (mp3, flac, opus, m4a, wav, ogg).
+- 🎚️ Choose the audio format (mp3, flac, opus, m4a, wav, ogg) per site, with
+  a separate one for long SoundCloud sets.
 - 🔑 Log in to a network share from the widget when it is not connected;
   downloads that failed because of it continue by themselves afterwards.
 - ✅ Per-download status (queued / downloading / done / failed) with the
@@ -95,7 +96,9 @@ only for mp3.
 ## SoundCloud links
 
 SoundCloud tracks, sets and long live sets are downloaded from SoundCloud itself with yt-dlp,
-always as audio in your chosen format. Tracks that only offer a preview
+always as audio. Tracks longer than 10 minutes are saved as m4a by default,
+which usually keeps the original audio and is far smaller than an mp3 of the
+same set; format and limit are in the settings. Tracks that only offer a preview
 without a Go+ subscription fail instead of being saved as a 30 second clip, and
 so do tracks that SoundCloud protects with DRM.
 

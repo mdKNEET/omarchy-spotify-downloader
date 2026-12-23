@@ -107,7 +107,11 @@ function buildCommand(opts) {
   var dest = smbUri(dir) || dir
   var url = String(opts.url || "")
   var source = isSoundcloud(url) ? "soundcloud" : isYoutube(url) ? (opts.youtubeMode === "video" ? "youtube-video" : "youtube-audio") : "spotify"
-  return ["bash", String(opts.script || ""), dest, url, String(opts.format || "mp3"), source, String(opts.bitrate || "")]
+  var format = source === "soundcloud" ? opts.soundcloudFormat : source === "spotify" ? opts.format : opts.youtubeFormat
+  var argv = ["bash", String(opts.script || ""), dest, url, String(format || opts.format || "mp3"), source, String(opts.bitrate || "")]
+  if (source === "soundcloud" && opts.longFormat)
+    argv.push(String(opts.longFormat), String(Math.round((opts.longMinutes || 10) * 60)))
+  return argv
 }
 
 // spotdl's own internal progress checkpoints per stage (spotdl/download/

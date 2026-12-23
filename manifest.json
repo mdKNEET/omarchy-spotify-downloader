@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.mdkneet.spotify-downloader",
   "name": "Spotify & YouTube Downloader",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "author": "mdKNEET",
   "license": "MIT",
   "description": "Paste a Spotify, YouTube or SoundCloud link into the Omarchy bar and download it as a local file via spotDL or yt-dlp, with a queue for multiple simultaneous downloads.",
@@ -24,7 +24,9 @@
       "audioFormat": "mp3",
       "youtubeMode": "audio",
       "bitrate": "192k",
-      "smbUser": ""
+      "smbUser": "",
+      "soundcloudLongFormat": "m4a",
+      "soundcloudLongMinutes": 10
     },
     "schema": [
       {
@@ -46,7 +48,7 @@
       {
         "key": "audioFormat",
         "type": "enum",
-        "label": "Audio format",
+        "label": "Spotify audio format",
         "options": [
           "mp3",
           "flac",
@@ -79,7 +81,59 @@
           "video"
         ],
         "defaultValue": "audio",
-        "description": "audio uses the audio format above; video saves an mp4 of at most 1080p."
+        "description": "audio uses the YouTube audio format; video saves an mp4 of at most 1080p."
+      },
+      {
+        "key": "youtubeFormat",
+        "type": "enum",
+        "label": "YouTube audio format",
+        "options": [
+          "mp3",
+          "flac",
+          "opus",
+          "m4a",
+          "wav",
+          "ogg"
+        ],
+        "defaultValue": "mp3"
+      },
+      {
+        "key": "soundcloudFormat",
+        "type": "enum",
+        "label": "SoundCloud audio format",
+        "options": [
+          "mp3",
+          "flac",
+          "opus",
+          "m4a",
+          "wav",
+          "ogg"
+        ],
+        "defaultValue": "mp3"
+      },
+      {
+        "key": "soundcloudLongFormat",
+        "type": "enum",
+        "label": "SoundCloud format for long sets",
+        "options": [
+          "mp3",
+          "flac",
+          "opus",
+          "m4a",
+          "wav",
+          "ogg"
+        ],
+        "defaultValue": "m4a",
+        "description": "m4a usually keeps SoundCloud's own audio, so long sets stay small."
+      },
+      {
+        "key": "soundcloudLongMinutes",
+        "type": "integer",
+        "label": "SoundCloud: long from (minutes)",
+        "min": 1,
+        "max": 240,
+        "step": 1,
+        "defaultValue": 10
       },
       {
         "key": "smbUser",

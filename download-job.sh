@@ -3,9 +3,11 @@
 # queries, yt-dlp for YouTube and SoundCloud links.
 #
 # Usage: download-job.sh <destination> <url> <format> [<source>] [<bitrate>]
+#                         [<long format> <long after>]
 #
 # <source> is spotify (default), youtube-audio, youtube-video or soundcloud. <bitrate>
 # (such as 192k) only applies to spotify; without it spotdl's own config counts.
+# SoundCloud tracks longer than <long after> seconds use <long format>.
 #
 # Exit code 77 means the share needs a login and 69 that the server cannot be
 # reached; the widget offers to log in or reconnect and then retries the job.
@@ -27,6 +29,8 @@ url=$2
 format=$3
 source=${4:-spotify}
 bitrate=${5:-}
+long_format=${6:-}
+long_after=${7:-600}
 here=$(dirname -- "$(realpath -- "$0")")
 template='{artists} - {title}.{output-ext}'
 
@@ -95,6 +99,8 @@ fail_note=
 
 # The Titel/Downloaden/Converteren lines are parsed by parseYoutubeLine in
 # Model.js. A " | " in a title becomes " - " because SMB shares reject "|".
+#
+# download_youtube [<format> [<extra yt-dlp options>...]]
 download_youtube() {
   local -a args=(
     --no-playlist
@@ -112,6 +118,7 @@ download_youtube() {
   if [ "$source" = youtube-video ]; then
     args+=(-f 'bv*+ba/b' -S 'res:1080,vcodec:h264,acodec:m4a' --merge-output-format mp4)
   else
+    local format=${1:-$format}
     local codec=$format
     [ "$format" = ogg ] && codec=vorbis
     args+=(-x --audio-format "$codec" --audio-quality 0)
@@ -128,17 +135,53 @@ download_youtube() {
       --output '%(artist,uploader&{} - |)s%(track,title)s.%(ext)s'
       --concurrent-fragments 8
     )
-    # An mp3 source needs no conversion, which saves minutes and quality.
-    [ "$format" = mp3 ] && args+=(-S 'acodec:mp3')
+    # A source that is in the right codec already needs no conversion, which
+    # saves minutes, quality and (for m4a) a lot of space.
+    case $codec in
+      mp3) args+=(-S 'acodec:mp3') ;;
+      m4a) args+=(-S 'acodec:aac') ;;
+    esac
+    args+=("${@:2}")
   fi
 
   # A playlist goes on after a failed track, so the errors are collected and
   # reported at the end instead of scrolling by.
+  run yt-dlp "${args[@]}" -- "$url" 2>>"$errors"
+}
+
+# yt-dlp takes one audio format per run, so a SoundCloud link gets a second run
+# when the first one came across tracks that are long enough for the other
+# format. That way a set with both short and long tracks comes out right too.
+download_soundcloud() {
+  local lengths status again=0
+  if [ -z "$long_format" ] || [ "$long_format" = "$format" ]; then
+    download_youtube "$format"
+    return
+  fi
+  lengths=$(mktemp) || return 1
+  download_youtube "$format" --match-filters "duration <=? $long_after" \
+    --print-to-file 'pre_process:%(duration|0)s' "$lengths"
+  status=$?
+  if awk -v max="$long_after" '$1 + 0 > max { found = 1 } END { exit !found }' "$lengths"; then
+    download_youtube "$long_format" --match-filters "duration > $long_after"
+    again=$?
+  fi
+  rm -f "$lengths"
+  [ "$status" -ne 0 ] && return "$status"
+  return "$again"
+}
+
+download_ytdlp() {
   local errors status
   errors=$(mktemp) || return 1
-  run yt-dlp "${args[@]}" -- "$url" 2>"$errors"
+  if [ "$source" = soundcloud ]; then
+    download_soundcloud
+  else
+    download_youtube
+  fi
   status=$?
-  failed_songs=$(grep -c '^ERROR:' "$errors")
+  # Two runs report a protected track twice.
+  failed_songs=$(grep '^ERROR:' "$errors" | sort -u | wc -l)
   if grep -q 'DRM protected' "$errors"; then
     fail_note="beveiligd met DRM"
   elif grep -q 'Requested format is not available' "$errors"; then
@@ -155,6 +198,8 @@ case $source in
   youtube-audio | soundcloud) keep_ext=$format ;;
   youtube-video) keep_ext=mp4 ;;
 esac
+long_ext=$keep_ext
+[ "$source" = soundcloud ] && long_ext=${long_format:-$format}
 
 if [ -n "$keep_ext" ] && ! command -v yt-dlp >/dev/null 2>&1; then
   echo "yt-dlp niet gevonden (installeer met: omarchy pkg add yt-dlp)"
@@ -163,7 +208,7 @@ fi
 
 download() {
   if [ -n "$keep_ext" ]; then
-    download_youtube
+    download_ytdlp
   else
     download_spotify
   fi
@@ -212,7 +257,7 @@ make_stage() {
 # failed or cancelled run, and ffmpeg writes straight to the final name; only
 # finished output may leave the staging directory.
 stage_filter=(-type f -size +0c ! -name '.*' ! -name '*.part' ! -name '*.ytdl' ! -name '*.temp.*' ! -name '*.f[0-9]*.*')
-[ -n "$keep_ext" ] && stage_filter+=(-name "*.$keep_ext")
+[ -n "$keep_ext" ] && stage_filter+=("(" -name "*.$keep_ext" -o -name "*.$long_ext" ")")
 
 case $dest in
   smb://*) ;;

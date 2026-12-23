@@ -25,6 +25,14 @@ BarWidget {
     return Math.max(1, Math.min(6, n))
   }
   readonly property string audioFormat: root.setting("audioFormat", "mp3")
+  // Every site has its own format; without one it follows the Spotify format.
+  readonly property string youtubeFormat: root.setting("youtubeFormat", audioFormat)
+  readonly property string soundcloudFormat: root.setting("soundcloudFormat", audioFormat)
+  readonly property string soundcloudLongFormat: root.setting("soundcloudLongFormat", "m4a")
+  readonly property int soundcloudLongMinutes: {
+    var n = parseInt(root.setting("soundcloudLongMinutes", 10), 10)
+    return isFinite(n) ? Math.max(1, n) : 10
+  }
   readonly property string youtubeMode: root.setting("youtubeMode", "audio")
   readonly property string serverScript: String(Qt.resolvedUrl("smb-share.py")).replace(/^file:\/\//, "")
   readonly property string jobScript: String(Qt.resolvedUrl("download-job.sh")).replace(/^file:\/\//, "")
@@ -48,6 +56,7 @@ BarWidget {
   readonly property var bitrateOptions: ["128k", "192k", "256k", "320k"]
   readonly property var concurrencyOptions: ["1", "2", "3", "4", "5", "6"]
   readonly property var formatOptions: ["mp3", "flac", "opus", "m4a", "wav", "ogg"]
+  readonly property var longMinutesOptions: ["5", "10", "15", "20", "30", "60"]
   readonly property var youtubeModeOptions: ["audio", "video"]
 
   property var jobs: []
@@ -324,7 +333,7 @@ BarWidget {
         lane.ytdlp = Model.usesYtdlp(job.url)
         root.updateJob(job.id, { status: "downloading", message: "Starten…" })
         proc.lastLine = ""
-        proc.command = Model.buildCommand({ script: root.jobScript, url: job.url, dir: root.serverUri || root.resolvedDir, format: root.audioFormat, bitrate: root.bitrate, youtubeMode: root.youtubeMode })
+        proc.command = Model.buildCommand({ script: root.jobScript, url: job.url, dir: root.serverUri || root.resolvedDir, format: root.audioFormat, bitrate: root.bitrate, youtubeFormat: root.youtubeFormat, soundcloudFormat: root.soundcloudFormat, longFormat: root.soundcloudLongFormat, longMinutes: root.soundcloudLongMinutes, youtubeMode: root.youtubeMode })
         proc.running = true
       }
 
@@ -408,7 +417,7 @@ BarWidget {
     open: root.popupOpen
     focusTarget: root.loginVisible ? passwordField : urlField
     contentWidth: popup.fittedContentWidth(Style.space(360))
-    contentHeight: popup.fittedContentHeight(column.implicitHeight, Style.space(640))
+    contentHeight: popup.fittedContentHeight(column.implicitHeight, Style.space(800))
 
     Column {
       id: column
@@ -838,28 +847,75 @@ BarWidget {
           onChanged: function(v) { root.saveSetting("maxConcurrent", parseInt(v, 10)) }
         }
 
-        Dropdown {
+        Row {
           width: parent.width
-          label: "Audioformaat"
-          value: root.audioFormat
-          options: root.formatOptions
-          onChanged: function(v) { root.saveSetting("audioFormat", v) }
+          spacing: Style.spacing.controlGap
+
+          Dropdown {
+            width: (parent.width - Style.spacing.controlGap) / 2
+            label: "Spotify: formaat"
+            value: root.audioFormat
+            options: root.formatOptions
+            onChanged: function(v) { root.saveSetting("audioFormat", v) }
+          }
+
+          Dropdown {
+            width: (parent.width - Style.spacing.controlGap) / 2
+            label: "Spotify: kwaliteit"
+            value: root.bitrate
+            options: root.bitrateOptions
+            onChanged: function(v) { root.saveSetting("bitrate", v) }
+          }
+        }
+
+        Row {
+          width: parent.width
+          spacing: Style.spacing.controlGap
+
+          Dropdown {
+            width: (parent.width - Style.spacing.controlGap) / 2
+            label: "YouTube: opslaan als"
+            value: root.youtubeMode
+            options: root.youtubeModeOptions
+            onChanged: function(v) { root.saveSetting("youtubeMode", v) }
+          }
+
+          Dropdown {
+            width: (parent.width - Style.spacing.controlGap) / 2
+            label: "YouTube: audioformaat"
+            value: root.youtubeFormat
+            options: root.formatOptions
+            onChanged: function(v) { root.saveSetting("youtubeFormat", v) }
+          }
+        }
+
+        Row {
+          width: parent.width
+          spacing: Style.spacing.controlGap
+
+          Dropdown {
+            width: (parent.width - Style.spacing.controlGap) / 2
+            label: "SoundCloud: formaat"
+            value: root.soundcloudFormat
+            options: root.formatOptions
+            onChanged: function(v) { root.saveSetting("soundcloudFormat", v) }
+          }
+
+          Dropdown {
+            width: (parent.width - Style.spacing.controlGap) / 2
+            label: "SoundCloud: lange sets"
+            value: root.soundcloudLongFormat
+            options: root.formatOptions
+            onChanged: function(v) { root.saveSetting("soundcloudLongFormat", v) }
+          }
         }
 
         Dropdown {
           width: parent.width
-          label: "Kwaliteit Spotify-downloads"
-          value: root.bitrate
-          options: root.bitrateOptions
-          onChanged: function(v) { root.saveSetting("bitrate", v) }
-        }
-
-        Dropdown {
-          width: parent.width
-          label: "YouTube opslaan als"
-          value: root.youtubeMode
-          options: root.youtubeModeOptions
-          onChanged: function(v) { root.saveSetting("youtubeMode", v) }
+          label: "SoundCloud: lange set vanaf (minuten)"
+          value: String(root.soundcloudLongMinutes)
+          options: root.longMinutesOptions
+          onChanged: function(v) { root.saveSetting("soundcloudLongMinutes", parseInt(v, 10)) }
         }
 
         Row {
