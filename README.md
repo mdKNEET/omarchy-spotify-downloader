@@ -17,6 +17,8 @@ lives in one bar icon, in the same style as Omarchy's built-in widgets
 - ▶️ Paste a YouTube or YouTube Music link: it is saved as audio in your
   chosen format, or as an mp4 of at most 1080p if you set "YouTube opslaan
   als" to video.
+- ☁️ Paste a SoundCloud track or set: it is saved as audio straight from
+  SoundCloud.
 - ⚡ Several downloads run at once (configurable, default 3).
 - 📁 Pick the destination folder from a native folder picker, or save
   straight to a network share (`smb://server/share/folder`).
@@ -89,6 +91,13 @@ playlist. Files are named `Artist - Title` when YouTube knows the artist,
 otherwise after the video title, and a `|` in a title becomes ` - ` because
 SMB shares do not accept it. Metadata is embedded for every format; cover art
 only for mp3.
+
+## SoundCloud links
+
+SoundCloud tracks, sets and long live sets are downloaded from SoundCloud itself with yt-dlp,
+always as audio in your chosen format. Tracks that only offer a preview
+without a Go+ subscription fail instead of being saved as a 30 second clip, and
+so do tracks that SoundCloud protects with DRM.
 
 ## Saving to a network share (SMB)
 

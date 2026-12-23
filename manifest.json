@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.mdkneet.spotify-downloader",
   "name": "Spotify & YouTube Downloader",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "author": "mdKNEET",
   "license": "MIT",
-  "description": "Paste a Spotify or YouTube link into the Omarchy bar and download it as a local file via spotDL or yt-dlp, with a queue for multiple simultaneous downloads.",
+  "description": "Paste a Spotify, YouTube or SoundCloud link into the Omarchy bar and download it as a local file via spotDL or yt-dlp, with a queue for multiple simultaneous downloads.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "Spotify & YouTube Downloader",
-    "description": "Download Spotify tracks, albums, and playlists with spotDL and YouTube videos and playlists with yt-dlp. Queue several downloads at once and pick the destination folder.",
+    "description": "Download Spotify tracks, albums, and playlists with spotDL and YouTube and SoundCloud links with yt-dlp. Queue several downloads at once and pick the destination folder.",
     "category": "Media",
     "allowMultiple": false,
     "defaultSection": "right",

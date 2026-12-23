@@ -88,6 +88,17 @@ function isYoutube(url) {
   return /^(https?:\/\/)?([a-z0-9-]+\.)*(youtube\.com|youtube-nocookie\.com|youtu\.be)(\/|$)/i.test(String(url || "").trim())
 }
 
+// True for soundcloud.com (www, m, on, ...) and the old snd.sc short links.
+// spotdl accepts these too, but silently fetches a match from YouTube Music.
+function isSoundcloud(url) {
+  return /^(https?:\/\/)?([a-z0-9-]+\.)*(soundcloud\.com|snd\.sc)(\/|$)/i.test(String(url || "").trim())
+}
+
+// The links that go to yt-dlp instead of spotdl.
+function usesYtdlp(url) {
+  return isYoutube(url) || isSoundcloud(url)
+}
+
 // Builds the argv for one download run. download-job.sh owns the actual work
 // (tool choice flags, local folder vs. SMB share); this only resolves the
 // destination and the source.
@@ -95,7 +106,7 @@ function buildCommand(opts) {
   var dir = String(opts.dir || "")
   var dest = smbUri(dir) || dir
   var url = String(opts.url || "")
-  var source = isYoutube(url) ? (opts.youtubeMode === "video" ? "youtube-video" : "youtube-audio") : "spotify"
+  var source = isSoundcloud(url) ? "soundcloud" : isYoutube(url) ? (opts.youtubeMode === "video" ? "youtube-video" : "youtube-audio") : "spotify"
   return ["bash", String(opts.script || ""), dest, url, String(opts.format || "mp3"), source, String(opts.bitrate || "")]
 }
 
@@ -170,6 +181,10 @@ function shortLabel(url) {
   }
   var y = s.match(/(?:[?&]v=|youtu\.be\/|\/shorts\/|\/live\/)([A-Za-z0-9_-]+)/)
   if (y && isYoutube(s)) return "YouTube " + y[1].slice(0, 8)
+  if (isSoundcloud(s)) {
+    var path = s.replace(/^(https?:\/\/)?[^\/]+\/?/i, "").replace(/[?#].*$/, "").replace(/\/+$/, "")
+    return ("SoundCloud " + path.split("/").pop()).trim().slice(0, 60)
+  }
   return s.length > 60 ? s.slice(0, 57) + "…" : s
 }
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Runs one download for the widget: spotdl for Spotify links and search
-# queries, yt-dlp for YouTube links.
+# queries, yt-dlp for YouTube and SoundCloud links.
 #
 # Usage: download-job.sh <destination> <url> <format> [<source>] [<bitrate>]
 #
-# <source> is spotify (default), youtube-audio or youtube-video. <bitrate>
+# <source> is spotify (default), youtube-audio, youtube-video or soundcloud. <bitrate>
 # (such as 192k) only applies to spotify; without it spotdl's own config counts.
 #
 # Exit code 77 means the share needs a login and 69 that the server cannot be
@@ -91,6 +91,7 @@ download_spotify() {
   return "$status"
 }
 failed_songs=0
+fail_note=
 
 # The Titel/Downloaden/Converteren lines are parsed by parseYoutubeLine in
 # Model.js. A " | " in a title becomes " - " because SMB shares reject "|".
@@ -118,12 +119,40 @@ download_youtube() {
     [ "$format" = mp3 ] && args+=(--embed-thumbnail)
   fi
 
-  run yt-dlp "${args[@]}" -- "$url"
+  if [ "$source" = soundcloud ]; then
+    # Go+ tracks only offer a 30 second preview; failing beats saving that.
+    # Many uploads (live sets above all) have no artist, so the uploader is
+    # used. Long sets come in hundreds of fragments, hence several at a time.
+    args+=(
+      -f 'ba[format_id!*=preview]/b[format_id!*=preview]'
+      --output '%(artist,uploader&{} - |)s%(track,title)s.%(ext)s'
+      --concurrent-fragments 8
+    )
+    # An mp3 source needs no conversion, which saves minutes and quality.
+    [ "$format" = mp3 ] && args+=(-S 'acodec:mp3')
+  fi
+
+  # A playlist goes on after a failed track, so the errors are collected and
+  # reported at the end instead of scrolling by.
+  local errors status
+  errors=$(mktemp) || return 1
+  run yt-dlp "${args[@]}" -- "$url" 2>"$errors"
+  status=$?
+  failed_songs=$(grep -c '^ERROR:' "$errors")
+  if grep -q 'DRM protected' "$errors"; then
+    fail_note="beveiligd met DRM"
+  elif grep -q 'Requested format is not available' "$errors"; then
+    fail_note="geen volledige versie beschikbaar"
+  else
+    fail_note=$(grep '^ERROR:' "$errors" | tail -n 1 | sed -E 's/^ERROR: (\[[^]]*\] )?//' | cut -c1-200)
+  fi
+  rm -f "$errors"
+  return "$status"
 }
 
 keep_ext=
 case $source in
-  youtube-audio) keep_ext=$format ;;
+  youtube-audio | soundcloud) keep_ext=$format ;;
   youtube-video) keep_ext=mp4 ;;
 esac
 
@@ -156,6 +185,16 @@ retry() {
     try=$((try + 1))
     pause=$((pause * 2))
   done
+}
+
+# report_failed <count> <where>: the closing line of a job with failed songs.
+report_failed() {
+  local note=${fail_note:+: $fail_note}
+  if [ "$1" -gt 0 ]; then
+    echo "$1 $2, $failed_songs niet gelukt$note"
+  else
+    echo "Niet gelukt$note"
+  fi
 }
 
 reconnect() { :; }
@@ -198,6 +237,7 @@ case $dest in
       echo "Geen bestanden gedownload"
       exit 1
     fi
+    [ "$failed_songs" -gt 0 ] && report_failed "$saved" "opgeslagen"
     exit "$status"
     ;;
 esac
@@ -288,7 +328,7 @@ if [ "$failed" -gt 0 ]; then
 fi
 
 if [ "$failed_songs" -gt 0 ]; then
-  echo "$copied opgeslagen op server, $failed_songs nummer(s) niet gelukt"
+  report_failed "$((copied + skipped))" "op server"
   exit 1
 fi
 

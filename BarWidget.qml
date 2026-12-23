@@ -6,7 +6,7 @@ import qs.Ui
 import "Model.js" as Model
 
 // Spotify & YouTube Downloader: paste a link, queue it, watch it download via
-// spotDL (Spotify) or yt-dlp (YouTube).
+// spotDL (Spotify) or yt-dlp (YouTube and SoundCloud).
 // Up to `maxConcurrent` lanes run a download in parallel (see the Repeater near
 // the bottom); each lane owns one Process and claims the next queued job
 // once free. root.jobs is the single source of truth for the popup's list;
@@ -316,12 +316,12 @@ BarWidget {
       required property int index
       property int jobId: -1
       property bool cancelled: false
-      property bool youtube: false
+      property bool ytdlp: false
 
       function beginJob(job) {
         lane.jobId = job.id
         lane.cancelled = false
-        lane.youtube = Model.isYoutube(job.url)
+        lane.ytdlp = Model.usesYtdlp(job.url)
         root.updateJob(job.id, { status: "downloading", message: "Starten…" })
         proc.lastLine = ""
         proc.command = Model.buildCommand({ script: root.jobScript, url: job.url, dir: root.serverUri || root.resolvedDir, format: root.audioFormat, bitrate: root.bitrate, youtubeMode: root.youtubeMode })
@@ -339,7 +339,7 @@ BarWidget {
         var line = Model.cleanLine(raw)
         if (line === "" || /^Saved errors to /.test(line)) return
         proc.lastLine = line
-        var youtubeUpdate = lane.youtube ? Model.parseYoutubeLine(line) : null
+        var youtubeUpdate = lane.ytdlp ? Model.parseYoutubeLine(line) : null
         if (youtubeUpdate) {
           root.updateJob(lane.jobId, youtubeUpdate)
           return
@@ -595,7 +595,7 @@ BarWidget {
           TextField {
             id: urlField
             width: parent.width - downloadButton.implicitWidth - Style.spacing.controlGap
-            placeholderText: "Plak een Spotify- of YouTube-link…"
+            placeholderText: "Plak een Spotify-, YouTube- of SoundCloud-link…"
             onAccepted: {
               root.addUrl(urlField.text)
               urlField.text = ""
