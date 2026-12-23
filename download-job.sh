@@ -86,10 +86,15 @@ download_spotify() {
   status=$?
   count=$(grep -c 'open\.spotify\.com' "$errors")
   [ -s "$errors" ] && [ "$count" -eq 0 ] && count=1
+  if grep -q 'No results found' "$errors"; then
+    fail_note="niet gevonden op YouTube Music"
+  elif [ "$count" -gt 0 ]; then
+    fail_note=$(tail -n 1 "$errors" | sed -E 's#^https?://[^ ]+ - ##' | cut -c1-200)
+  fi
   rm -f "$errors"
   if [ "$count" -gt 0 ]; then
     failed_songs=$count
-    echo "$count nummer(s) niet gelukt"
+    echo "$count nummer(s) niet gelukt${fail_note:+: $fail_note}"
     return 1
   fi
   return "$status"

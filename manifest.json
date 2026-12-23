@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.mdkneet.spotify-downloader",
   "name": "Spotify & YouTube Downloader",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "author": "mdKNEET",
   "license": "MIT",
   "description": "Paste a Spotify, YouTube or SoundCloud link into the Omarchy bar and download it as a local file via spotDL or yt-dlp, with a queue for multiple simultaneous downloads.",
